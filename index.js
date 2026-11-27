@@ -2,7 +2,8 @@ import express from "express";
 import cors from "cors";
 import { MongoClient, ObjectId } from "mongodb";
 import "dotenv/config";
-
+import Stripe from "stripe";
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const app = express();
 const PORT = process.env.PORT || 5000;
 app.use(express.json());
@@ -25,6 +26,23 @@ const connectClient = await connectToMongoDB();
 const db = connectClient.db("hireloopdb");
 const users = db.collection("user");
 const jobs = db.collection("jobs");
+const applications = db.collection("applications");
+const payments = db.collection("payments");
+
+/** One value arrives as a string, repeated values (?jobType=a&jobType=b) as an array. */
+const toArray = (value) => (Array.isArray(value) ? value : [value]);
+
+const APPLICATION_STATUSES = new Set([
+  "applied",
+  "review",
+  "shortlisted",
+  "interview",
+  "rejected",
+  "offered",
+]);
+const WORK_SETUPS = new Set(["remote", "hybrid", "onsite"]);
+const JOB_TYPES = new Set(["full-time", "part-time", "contract", "internship"]);
+
 app.get("/", (req, res) => {
   res.send("HELLO WORLD");
 });
@@ -39,20 +57,29 @@ app.get("/users", async (req, res) => {
 app.post("/jobs", async (req, res) => {
   const job = req.body;
   const result = await jobs.insertOne(job);
-  res.status(200).send(result);
+  res.status(201).send(result);
 });
+
 app.get("/jobs", async (req, res) => {
   const query = {};
-  console.log("query", req.query);
+  // console.log("query", req.query);
+
   if (req.query) {
     if (req.query.jobType) {
-      query.jobType = req.query.jobType;
+      query.jobType = { $in: toArray(req.query.jobType) };
+    }
+    if (req.query.recruiterId) {
+      query.recruiterId = req.query.recruiterId;
     }
     if (req.query.isRemote) {
-      query.isRemote = req.query.isRemote === true;
+      // Jobs created from the form store "yes"; older/demo rows use booleans.
+      query.isRemote =
+        req.query.isRemote === "true"
+          ? { $in: [true, "true", "yes"] }
+          : { $in: [false, "false", "no"] };
     }
     if (req.query.jobCategory) {
-      query.jobCategory = req.query.jobCategory;
+      query.jobCategory = { $in: toArray(req.query.jobCategory) };
     }
     if (req.query.search) {
       query.$or = [
@@ -66,6 +93,12 @@ app.get("/jobs", async (req, res) => {
   const result = await cursor.toArray();
   res.send(result);
 });
+app.get("/jobs/:id", async (req, res) => {
+  const { id } = req.params;
+  const query = { _id: new ObjectId(id) };
+  const result = await jobs.findOne(query);
+  res.send(result);
+});
 
 app.delete("/jobs/:id", async (req, res) => {
   const { id } = req.params;
@@ -73,6 +106,167 @@ app.delete("/jobs/:id", async (req, res) => {
   const result = await jobs.deleteOne(query);
   res.status(200).send(result);
 });
+
+//! applications section
+app.post("/applications", async (req, res) => {
+  const query={}
+  const body = req.body ?? {};
+  const required = ["jobId", "applicantId", "jobTitle", "companyName"];
+  const missing = required.filter((field) => !body[field]);
+
+  if(req.)
+  if (missing.length > 0) {
+    return res
+      .status(400)
+      .send({ message: `Missing required fields: ${missing.join(", ")}` });
+  }
+
+  if (body.status && !APPLICATION_STATUSES.has(body.status)) {
+    return res.status(400).send({ message: "Invalid application status." });
+  }
+
+  if (body.workSetup && !WORK_SETUPS.has(body.workSetup)) {
+    return res.status(400).send({ message: "Invalid work setup." });
+  }
+
+  if (body.jobType && !JOB_TYPES.has(body.jobType)) {
+    return res.status(400).send({ message: "Invalid job type." });
+  }
+
+  // One seeker can apply to a job once. `user_id` is the field name used by
+  // the first version of the apply flow, so check both spellings.
+  const duplicate = await applications.findOne({
+    jobId: body.jobId,
+    $or: [{ applicantId: body.applicantId }, { user_id: body.applicantId }],
+  });
+
+  if (duplicate) {
+    return res
+      .status(409)
+      .send({ message: "You have already applied to this job." });
+  }
+
+  const now = new Date().toISOString();
+  const { _id: _ignored, ...payload } = body;
+  const document = {
+    ...payload,
+    status: payload.status ?? "applied",
+    appliedAt: payload.appliedAt ?? now,
+    archived: payload.archived ?? false,
+    updatedAt: now,
+  };
+
+  const result = await applications.insertOne(document);
+  res.status(201).send(result);
+});
+
+app.get("/applications", async (req, res) => {
+  const query = {};
+  const { applicantId, jobId, status, archived, search } = req.query;
+
+  if (jobId) {
+    query.jobId = jobId;
+  }
+
+  if (applicantId) {
+    // `user_id` keeps applications created before the rename readable.
+    query.$or = [{ applicantId }, { user_id: applicantId }];
+  }
+
+  if (status) {
+    query.status = { $in: toArray(status) };
+  }
+
+  if (archived === "true" || archived === "false") {
+    query.archived = archived === "true";
+  }
+
+  if (search) {
+    query.$and = [
+      ...(query.$and ?? []),
+      {
+        $or: [
+          { jobTitle: { $regex: search, $options: "i" } },
+          { companyName: { $regex: search, $options: "i" } },
+          { applicantName: { $regex: search, $options: "i" } },
+          { applicantEmail: { $regex: search, $options: "i" } },
+        ],
+      },
+    ];
+  }
+
+  const result = await applications
+    .find(query)
+    .sort({ appliedAt: -1 })
+    .toArray();
+
+  res.send(result);
+});
+
+app.get("/applications/count", async (req, res) => {
+  const query = {};
+  const { applicantId } = req.query;
+
+  if (applicantId) {
+    // `user_id` keeps applications created before the rename readable.
+    query.$or = [{ applicantId }, { user_id: applicantId }];
+  }
+
+  const result = await applications.countDocuments(query);
+
+  res.send({ count: result });
+});
+//user
+app.get("/user/:id/premium", async (req, res) => {
+  const { id } = req.params;
+  const query = { _id: new ObjectId(id) };
+  const result = await users.findOne(query, { projection: { premium: 1 } });
+  res.send(result);
+});
+// payments related api
+app.post("/payment/checkout-verify", async (req, res) => {
+  const { sessionId } = req.body;
+  if (!sessionId) {
+    res.send({ success: false, message: "session id failed" });
+  }
+  const { status, payment_status, customer_details, metadata, payment_intent } =
+    await stripe.checkout.sessions.retrieve(sessionId);
+  if (status === "complete" && payment_status === "paid") {
+    const sessionQuery = { sessionId };
+
+    const existingPayment = await payments.findOne({ sessionId });
+
+    if (existingPayment) {
+      return res.send({
+        success: false,
+        message: "Payment already verified",
+      });
+    }
+
+    const payment = {
+      sessionId,
+      status,
+      payment_status,
+      customer_details,
+      userId: metadata.userId,
+      payment_date: new Date(),
+      payment_intent,
+    };
+    const result = await payments.insertOne(payment);
+    // update the user table
+    const query = { _id: new ObjectId(metadata.userId) };
+    const updatedDoc = {
+      $set: {
+        premium: true,
+      },
+    };
+    const updateResult = await users.updateOne(query, updatedDoc);
+    res.send({ success: true, result, updateResult });
+    return;
+  }
+  res.send({ success: false, massage: "payment verification failed" });
+});
+
 app.listen(PORT, () => {
   console.log(`server is raining ${PORT}`);
 });
