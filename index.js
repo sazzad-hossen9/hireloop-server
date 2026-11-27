@@ -109,12 +109,11 @@ app.delete("/jobs/:id", async (req, res) => {
 
 //! applications section
 app.post("/applications", async (req, res) => {
-  const query={}
+  const query = {};
   const body = req.body ?? {};
   const required = ["jobId", "applicantId", "jobTitle", "companyName"];
   const missing = required.filter((field) => !body[field]);
 
-  if(req.)
   if (missing.length > 0) {
     return res
       .status(400)
@@ -160,6 +159,32 @@ app.post("/applications", async (req, res) => {
   res.status(201).send(result);
 });
 
+// The demo API has no auth middleware; the recruiter page is role-guarded.
+// Add an ownership check here once the API is protected.
+app.patch("/applications/:id/status", async (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body ?? {};
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid application id." });
+  }
+
+  if (!APPLICATION_STATUSES.has(status)) {
+    return res.status(400).send({ message: "Invalid application status." });
+  }
+
+  const result = await applications.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { status, updatedAt: new Date().toISOString() } },
+  );
+
+  if (result.matchedCount === 0) {
+    return res.status(404).send({ message: "Application not found." });
+  }
+
+  res.send({ updated: true, status });
+});
+
 app.get("/applications", async (req, res) => {
   const query = {};
   const { applicantId, jobId, status, archived, search } = req.query;
@@ -203,6 +228,17 @@ app.get("/applications", async (req, res) => {
   res.send(result);
 });
 
+// app.patch("/applications/:id", async (req, res) => {
+//   const { id } = req.params;
+//   const query = { _id: new ObjectId(id) };
+//   const updatedDoc = {
+//     $set: {
+//       status: req.body.status,
+//     },
+//   };
+//   const result = await applications.updateOne(query, updatedDoc);
+//   res.send(result);
+// });
 app.get("/applications/count", async (req, res) => {
   const query = {};
   const { applicantId } = req.query;
