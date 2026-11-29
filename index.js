@@ -9,6 +9,10 @@ const PORT = process.env.PORT || 5000;
 app.use(express.json());
 app.use(cors());
 
+// const logger = (req, res, next) => {
+//   console.log("now heating api ", req.url, req.query);
+//   next();
+// };
 const client = new MongoClient(
   `mongodb://${process.env.DB_USER}:${process.env.DB_PASSWORD}@ac-aj5i7wv-shard-00-00.eivcuwr.mongodb.net:27017,ac-aj5i7wv-shard-00-01.eivcuwr.mongodb.net:27017,ac-aj5i7wv-shard-00-02.eivcuwr.mongodb.net:27017/?ssl=true&replicaSet=atlas-679n6z-shard-0&authSource=admin`,
 );
@@ -52,7 +56,15 @@ app.get("/users", async (req, res) => {
   const result = await cursor.toArray();
   res.send(result);
 });
-
+// app.get("/users/:id/role", async (req, res) => {
+//   const { id } = req.params;
+//   const query = { _id: new ObjectId(id) };
+//   const updateDoc = {
+//     $set: { role: req.body.role },
+//   };
+//   const result = await users.updateOne(query, updateDoc);
+//   res.send(result);
+// });
 //! jobs section
 app.post("/jobs", async (req, res) => {
   const job = req.body;
@@ -185,7 +197,8 @@ app.patch("/applications/:id/status", async (req, res) => {
   res.send({ updated: true, status });
 });
 
-app.get("/applications", async (req, res) => {
+app.get("/applications", logger, async (req, res) => {
+  console.log("headers on the server", req.headers);
   const query = {};
   const { applicantId, jobId, status, archived, search } = req.query;
 
