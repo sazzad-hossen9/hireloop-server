@@ -67,6 +67,30 @@ const verifyToken = async (req, res, next) => {
 
   next();
 };
+// verify seeker
+const verifySeeker = (req, res, next) => {
+  if (req.user.role !== "seeker") {
+    res.status(403).send({ massage: "Forbidden" });
+    return;
+  }
+  next();
+};
+// verify recruiter
+
+const verifyRecruiter = (req, res, next) => {
+  if (req.user.role !== "recruiter") {
+    res.status(403).send({ massage: "Forbidden" });
+    return;
+  }
+  next();
+};
+// verify admin
+const verifyAdmin = (req, res, next) => {
+  if (req.user.role !== "admin") {
+    res.status(403).send({ massage: "Forbidden" });
+  }
+  next();
+};
 
 /** One value arrives as a string, repeated values (?jobType=a&jobType=b) as an array. */
 const toArray = (value) => (Array.isArray(value) ? value : [value]);
@@ -101,7 +125,7 @@ app.get("/users", async (req, res) => {
 //   res.send(result);
 // });
 //! jobs section
-app.post("/jobs", async (req, res) => {
+app.post("/jobs", verifyToken, verifyRecruiter, async (req, res) => {
   const job = req.body;
   const result = await jobs.insertOne(job);
   res.status(201).send(result);
@@ -172,17 +196,17 @@ app.delete("/jobs/:id", async (req, res) => {
 });
 
 //! applications section
-app.post("/applications", async (req, res) => {
+app.post("/applications", verifyToken, verifySeeker, async (req, res) => {
   const query = {};
   const body = req.body ?? {};
   const required = ["jobId", "applicantId", "jobTitle", "companyName"];
   const missing = required.filter((field) => !body[field]);
 
-  if (missing.length > 0) {
-    return res
-      .status(400)
-      .send({ message: `Missing required fields: ${missing.join(", ")}` });
-  }
+  // if (missing.length > 0) {
+  //   return res
+  //     .status(400)
+  //     .send({ message: `Missing required fields: ${missing.join(", ")}` });
+  // }
 
   if (body.status && !APPLICATION_STATUSES.has(body.status)) {
     return res.status(400).send({ message: "Invalid application status." });
@@ -203,11 +227,11 @@ app.post("/applications", async (req, res) => {
     $or: [{ applicantId: body.applicantId }, { user_id: body.applicantId }],
   });
 
-  if (duplicate) {
-    return res
-      .status(409)
-      .send({ message: "You have already applied to this job." });
-  }
+  // if (duplicate) {
+  //   return res
+  //     .status(409)
+  //     .send({ message: "You have already applied to this job." });
+  // }
 
   const now = new Date().toISOString();
   const { _id: _ignored, ...payload } = body;
