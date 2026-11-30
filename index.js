@@ -30,8 +30,43 @@ const connectClient = await connectToMongoDB();
 const db = connectClient.db("hireloopdb");
 const users = db.collection("user");
 const jobs = db.collection("jobs");
+const sessions = db.collection("session");
 const applications = db.collection("applications");
 const payments = db.collection("payments");
+
+//! meddle
+const verifyToken = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader) {
+    res.status(401).send({ massage: "Unauthorize" });
+    return;
+  }
+  const token = authHeader.split(" ")[1];
+  if (!token) {
+    res.status(401).send({ massage: "Unauthorize" });
+    return;
+  }
+  const result = await sessions.findOne({ token });
+  if (!result) {
+    res.status(401).send({ massage: "Unauthorize" });
+    return;
+  }
+
+  if (!ObjectId.isValid(result.userId)) {
+    res.status(401).send({ massage: "Unauthorize" });
+    return;
+  }
+
+  const user = await users.findOne({ _id: new ObjectId(result.userId) });
+  if (!user) {
+    res.status(401).send({ massage: "Unauthorize" });
+    return;
+  }
+
+  req.user = user;
+
+  next();
+};
 
 /** One value arrives as a string, repeated values (?jobType=a&jobType=b) as an array. */
 const toArray = (value) => (Array.isArray(value) ? value : [value]);
@@ -103,7 +138,24 @@ app.get("/jobs", async (req, res) => {
   }
   const cursor = jobs.find(query);
   const result = await cursor.toArray();
-  res.send(result);
+
+  // The "Applicants" column is derived from the applications collection so it
+  // always matches the applicant list, including jobs created without a count.
+  const jobIds = result.map((job) => String(job._id));
+  const counts = await applications
+    .aggregate([
+      { $match: { jobId: { $in: jobIds } } },
+      { $group: { _id: "$jobId", count: { $sum: 1 } } },
+    ])
+    .toArray();
+  const countByJob = new Map(counts.map((row) => [row._id, row.count]));
+
+  res.send(
+    result.map((job) => ({
+      ...job,
+      applicants: countByJob.get(String(job._id)) ?? 0,
+    })),
+  );
 });
 app.get("/jobs/:id", async (req, res) => {
   const { id } = req.params;
@@ -197,8 +249,7 @@ app.patch("/applications/:id/status", async (req, res) => {
   res.send({ updated: true, status });
 });
 
-app.get("/applications", logger, async (req, res) => {
-  console.log("headers on the server", req.headers);
+app.get("/applications", verifyToken, async (req, res) => {
   const query = {};
   const { applicantId, jobId, status, archived, search } = req.query;
 
@@ -241,17 +292,6 @@ app.get("/applications", logger, async (req, res) => {
   res.send(result);
 });
 
-// app.patch("/applications/:id", async (req, res) => {
-//   const { id } = req.params;
-//   const query = { _id: new ObjectId(id) };
-//   const updatedDoc = {
-//     $set: {
-//       status: req.body.status,
-//     },
-//   };
-//   const result = await applications.updateOne(query, updatedDoc);
-//   res.send(result);
-// });
 app.get("/applications/count", async (req, res) => {
   const query = {};
   const { applicantId } = req.query;
