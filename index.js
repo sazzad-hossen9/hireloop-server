@@ -254,6 +254,14 @@ app.get("/applications", verifyToken, async (req, res) => {
   const { applicantId, jobId, status, archived, search } = req.query;
 
   if (jobId) {
+    const jobQuery = { _id: new ObjectId(jobId) };
+    const job = await jobs.findOne(jobQuery);
+    if (
+      job.recruiterId !== req.user._id.toString() &&
+      req.user.role !== "admin"
+    ) {
+      res.status(403).send({ massage: "Forbidden" });
+    }
     query.jobId = jobId;
   }
 
